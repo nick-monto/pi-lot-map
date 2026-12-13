@@ -4,8 +4,12 @@ import { expect, test } from 'claude-code/testing'
 import { paintBraille, rowsOf, sumsFit } from './braille'
 import { charged, stepCosts } from './cost'
 import { STATIONS, drawMap, formatTokens, foldRows, setupFrom } from './map'
-import { hasGlyph, paint, parseMap } from './raster'
+import { hasGlyph, paint } from './raster'
+import { parseMap } from './scene'
 import type { Board, Entry } from '../types'
+
+// The tests of cost print their figures. The types a mod is checked against have no console, so the tests name it.
+declare const console: { log: (...args: unknown[]) => void }
 
 const PANE = {
   plugin: 'lot-map',
@@ -77,7 +81,7 @@ test('tokens are written short and whole, in every language alike', () => {
 
 test('contextCost is off unless set to true, and off it adds no figure anywhere', async ($, on) => {
   expect(setupFrom({}).contextCost).toBe(false)
-  expect(setupFrom({ contextCost: 'true' }).contextCost).toBe(false)
+  expect(setupFrom({ contextCost: 'yes' }).contextCost).toBe(false)
   expect(setupFrom({ contextCost: true }).contextCost).toBe(true)
   expect(setupFrom({}).contextWindow).toBe('model')
   expect(setupFrom({ contextWindow: 'compaction' }).contextWindow).toBe('compaction')
@@ -453,6 +457,42 @@ test('by default the ring measures against the model\'s window and the heavy cal
   await k.step(B)
   expect(k.asked).toHaveLength(0)
   expect(await k.ring()).toContain('>45%<')
+})
+
+test('with contextWindow compaction a reading that failed is asked again at the next step, and one that answered is not', { options: { contextWindow: 'compaction' } }, async ($, on) => {
+  let isFailing = true
+  let asked = 0
+  on('clock.now', () => ({ value: 1_000_000 }))
+  on('session.usage', (_, args) => {
+    const context = { window: 1_000_000, percent: 45, tokens: 450_000 }
+    if ((args as { breakdown?: string } | undefined)?.breakdown === undefined) return { value: { startedAt: 0, context } } as never
+    asked++
+    if (isFailing) throw new Error('not now')
+    return { value: { startedAt: 0, context: { ...context, breakdown: on600 } } } as never
+  })
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [] } as never
+  })
+  const step = async (): Promise<void> => {
+    for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: A, messageCount: 1 } as never)) void _
+  }
+  const ring = async (): Promise<string> => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+    await ui.unmount()
+    return source
+  }
+  // The engine does not answer: the model's own window counts, and nothing is settled.
+  await step()
+  expect(asked).toBe(1)
+  expect(await ring()).toContain('>45%<')
+  // It answers at the next step: the ring measures against the smaller window from then on, and asks no more.
+  isFailing = false
+  await step()
+  expect(asked).toBe(2)
+  expect(await ring()).toContain('>75%<')
+  await step()
+  expect(asked).toBe(2)
 })
 
 test('with contextWindow compaction the ring keeps the model\'s window when there is no smaller one to measure against', { options: { contextWindow: 'compaction' } }, async ($, on) => {

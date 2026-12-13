@@ -9,7 +9,7 @@ import { classifyPi } from './classify'
 import lotMap from './index'
 import { renderWidget } from './render'
 
-const setup = setupFrom({ coreName: 'OMP', memoryServers: ['memory'] })
+const setup = setupFrom({ coreName: 'OMP', memoryServers: ['memory'], memoryCommands: ['recall'] })
 
 test('pi and omp tools land on the stations the Claude mod uses', () => {
   const at = (tool: string, input: Record<string, unknown> = {}) => classifyPi(tool, input, setup).station

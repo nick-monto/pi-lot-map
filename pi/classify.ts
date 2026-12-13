@@ -1,5 +1,6 @@
 // Which station a pi/omp tool call belongs to, and what to call it. Labels carry names, never content.
-import { hostOf, isMemoryPath as isKnownMemoryPath, lastTwo, classifyShell } from '../hooks/classify'
+import { hostOf, isMemoryPath as isKnownMemoryPath, lastTwo } from '../hooks/label'
+import { classifyShell } from '../hooks/shell'
 import type { Classified } from '../hooks/classify'
 import type { Setup } from '../hooks/setup'
 

@@ -3,9 +3,11 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Entry } from '../types'
-import { background, begin, change, charge, compactionWindowOf, contextOf, finish, kept, newId, quietly, settle } from './board'
+import { background, begin, change, charge, contextOf, finish, folderKey, measuredWindow, kept, newId, pathInOldKey, quietly, settle } from './board'
+import { afterClose, openUnlessOff, setOff } from './closed'
+import type { Told } from './closed'
 import { stepCosts } from './cost'
-import { classify, clean, firstLine, keepNewest, memoryIds, setupFrom, shortModel, taskNotice, taskOf } from './map'
+import { TASK_TOOLS, classify, clean, firstLine, keepNewest, memoryIds, setupFrom, shortModel, stopOf, taskNotice, taskOf } from './map'
 import type { Setup } from './map'
 import { ZOOMS, drawPane } from './pane'
 import { terminalMap } from './terminal'
@@ -48,6 +50,8 @@ export const register: Register = (on, options) => {
   // The model the main loop last ran on: in this session, or else in the last session in this folder.
   // The one thing the map keeps between sessions, and only its name.
   let lastModel: string | undefined
+  // With `keepClosed`: what the person last said of the map here, until the store has kept it (`closed.ts`).
+  const told: Told = { off: undefined }
   let modelKey = 'model'
   // With `contextWindow` on `compaction`: the window, and the model it was measured for. Measuring costs a pass over the
   // context, so it waits for the step that follows a change, not for a drawing.
@@ -67,9 +71,12 @@ export const register: Register = (on, options) => {
     await quietly(() => $.command.register({ name: 'lot-map', description: t.command }))
     // Where no surface is attached yet, as in the desktop app at its start, an open has nowhere to go and the
     // engine says so in the transcript. The pane is opened once a surface joins instead. If the roster cannot
-    // be read, the open is tried as before.
-    const surfaces = await quietly(() => $.session.surfaces())
-    if (surfaces === undefined || surfaces.length > 0) void quietly(() => $.ui.open(pane))
+    // be read, the open is tried as before. With `openAtStart` off, or with `keepClosed` in a session the person
+    // turned the map off in, the pane waits for `/lot-map`.
+    if (setup.openAtStart) {
+      const surfaces = await quietly(() => $.session.surfaces())
+      if (surfaces === undefined || surfaces.length > 0) openUnlessOff($, pane, setup.keepClosed, told)
+    }
     await quietly(async () => {
       const minimized = (await $.store.get('paneMin')) === true
       const kept = await $.store.get('mapZoom')
@@ -77,25 +84,66 @@ export const register: Register = (on, options) => {
       await change($, b => ({ ...b, minimized, zoom }))
     })
     await quietly(async () => {
-      modelKey = `model:${e.cwd}`
-      const kept = await $.store.get(modelKey)
-      if (lastModel === undefined && typeof kept === 'string') lastModel = kept
+      // Under the folder's mark, not its path (`folderKey`). Where this version has kept nothing yet, what an earlier
+      // one kept under the path itself is read once more.
+      modelKey = `model:${folderKey(e.cwd)}`
+      const kept = (await $.store.get(modelKey)) ?? (await $.store.get(`model:${e.cwd}`))
+      if (lastModel === undefined && typeof kept === 'string') lastModel = clean(kept, 60)
+    })
+    // Every key an earlier version wrote with a path in it, for this folder and for any other, is moved to its
+    // folder's mark and removed, so that no path stays in the store. Apart from the reading above: where the store
+    // cannot be listed, the map still knows its last model.
+    await quietly(async () => {
+      for (const key of await $.store.keys()) {
+        const path = pathInOldKey(key)
+        if (path === undefined) continue
+        const moved = `model:${folderKey(path)}`
+        const value = await $.store.get(key)
+        if (typeof value === 'string' && (await $.store.get(moved)) === undefined) await $.store.set(moved, clean(value, 60))
+        await $.store.delete(key)
+      }
     })
     return next(e)
   })
 
   on('session.attach', async ($, e, next) => {
-    void quietly(() => $.ui.open(pane))
+    if (setup.openAtStart) openUnlessOff($, pane, setup.keepClosed, told)
     return next(e)
   })
 
-  on('command.run', { command: 'lot-map' }, async $ => {
+  // With `keepClosed`: the person's close mark turns the map off for this session. It stays closed on a return to the
+  // chat, in a new window and after a restart, until `/lot-map` turns it on. A close by the mod or an unload changes
+  // nothing. The hook only looks (`closed.ts`); with the option off it is not added.
+  if (setup.keepClosed) on('ui.close', { id: PANE }, ($, e, next) => afterClose($, e, next, t.offForSession, told))
+
+  // `/lot-map` opens the pane. With `keepClosed`, alone it turns the map off where it is on show and on anywhere else,
+  // and `on` and `off` say which.
+  on('command.run', { command: 'lot-map' }, async ($, e) => {
+    if (!setup.keepClosed) {
+      const opened = await $.ui.open(pane)
+      return { text: opened.isPlaced ? t.opened : t.cannotOpen(String(opened.reason)) }
+    }
+    const word = String((e.args as string | undefined) ?? '').trim().toLowerCase()
+    const isShown = word === '' && ((await quietly(() => $.ui.panes())) ?? []).some(one => one.id === PANE && one.isShown)
+    if (word === 'off' || isShown) {
+      await setOff($, true, told)
+      await quietly(() => $.ui.close({ id: PANE }))
+      return { text: t.offForSession }
+    }
+    await setOff($, false, told)
     const opened = await $.ui.open(pane)
     return { text: opened.isPlaced ? t.opened : t.cannotOpen(String(opened.reason)) }
   })
 
+  // What the last prompt that was not a task's notification would be read as, if it has the look of one: a task's id
+  // and how it ended, and none of its text. A person's, a peer's, a trigger's. `turn.start` is not told where its
+  // text comes from, and `prompt.submit` is.
+  let pasted: ReturnType<typeof taskNotice>
   on('turn.start', async ($, e, next) => {
-    const notice = e.agentId === undefined ? taskNotice(e.text) : undefined
+    // A message that only looks like a notification, pasted from a log, is a message.
+    const read = e.agentId === undefined ? taskNotice(e.text) : undefined
+    const notice = read !== undefined && read.id === pasted?.id && read.status === pasted.status ? undefined : read
+    if (e.agentId === undefined) pasted = undefined
     if (notice !== undefined) {
       // A background task reporting back is no message of the person's.
       if (notice.status !== undefined) await settle($, notice.id, notice.status)
@@ -131,7 +179,8 @@ export const register: Register = (on, options) => {
     if (isMain && lastModel !== e.model) {
       const before = lastModel
       lastModel = e.model
-      void quietly(() => $.store.set(modelKey, e.model))
+      // Kept cleaned, as the board keeps it: it is read back and drawn as text.
+      void quietly(() => $.store.set(modelKey, clean(e.model, 60)))
       if (before !== undefined) {
         const now = await quietly(() => $.clock.now())
         await begin($, {
@@ -150,15 +199,18 @@ export const register: Register = (on, options) => {
       station: 'model',
       label: `${shortModel(e.model)} · ${t.step(e.index + 1)}${isMain ? '' : ` · ${crew.get(e.agentId ?? '') ?? t.subagent}`}`,
       from: isMain ? 'core' : 'agents',
-      ...(isMain ? { patch: { model: e.model, step: e.index + 1 } } : { agentId: e.agentId }),
+      // The model's name is drawn as text too: cleaned like a label before it is kept.
+      ...(isMain ? { patch: { model: clean(e.model, 60), step: e.index + 1 } } : { agentId: e.agentId }),
     })
     try {
       return yield* next(e)
     } finally {
       if (isMain) {
         if (setup.contextWindow === 'compaction' && measuredFor !== e.model) {
-          measuredFor = e.model
-          compactionWindow = await compactionWindowOf($)
+          // A reading that failed is asked again at the next step; until it answers, the model's own window counts.
+          const measured = await measuredWindow($)
+          if (measured !== undefined) measuredFor = e.model
+          compactionWindow = measured?.window
         }
         const context = await contextOf($, compactionWindow)
         await finish($, id, 'ok', context.patch)
@@ -209,20 +261,28 @@ export const register: Register = (on, options) => {
     })
     // A subagent's calls fill its own context, which the engine does not report: only the main loop's are counted.
     if (id !== undefined && e.agentId === undefined) costs.called(id)
+    let ran: Awaited<ReturnType<typeof next>>
     try {
-      const ran = await next(e)
-      const wasRefused = ran.deny !== undefined || (e.tool_use_id !== undefined && refused.delete(e.tool_use_id))
-      const task = wasRefused || ran.isError === true ? undefined : taskOf(ran.result)
-      if (task !== undefined) {
-        await background($, id, task)
-        return ran
-      }
-      await finish($, id, wasRefused ? 'block' : ran.isError === true ? 'err' : 'ok')
-      return ran
+      ran = await next(e)
     } catch (failure) {
       await finish($, id, 'err')
       throw failure
     }
+    // The answer is read apart from the call: whatever shape it came back in, a fault in reading it is the map's own
+    // and never becomes the tool's.
+    await quietly(async () => {
+      const wasRefused = ran.deny !== undefined || (e.tool_use_id !== undefined && refused.delete(e.tool_use_id))
+      const task = wasRefused || ran.isError === true || !TASK_TOOLS.has(e.tool) ? undefined : taskOf(ran.result)
+      if (task !== undefined) {
+        await background($, id, task)
+        return
+      }
+      // A task stopped by hand sends no notification: the stop's own answer closes its row.
+      const stopped = wasRefused || ran.isError === true || e.tool !== 'TaskStop' ? undefined : stopOf(ran.result)
+      if (stopped !== undefined) await settle($, stopped, 'ok')
+      await finish($, id, wasRefused ? 'block' : ran.isError === true ? 'err' : 'ok')
+    })
+    return ran
   })
 
   // On a Team or Enterprise login a guard of the organisation's runs ahead of every mod and sends these five
@@ -238,7 +298,9 @@ export const register: Register = (on, options) => {
           refused.add(e.tool_use_id)
           keepNewest(refused, REFUSALS_KEPT)
         }
-        await begin($, { station: 'hooks', label: (setup.hookReasons ? firstLine(decided.deny) : '') || t.stopped(e.tool), status: 'block', startedAt })
+        // A refusal's words are read only if they are words.
+        const reason: unknown = decided.deny
+        await begin($, { station: 'hooks', label: (setup.hookReasons && typeof reason === 'string' ? firstLine(reason) : '') || t.stopped(e.tool), status: 'block', startedAt })
       } else if (decided.ask !== undefined) {
         await begin($, { station: 'hooks', label: t.askedPermission(e.tool), status: 'ok', startedAt, endedAt })
       } else if (endedAt - startedAt >= 400) {
@@ -251,6 +313,8 @@ export const register: Register = (on, options) => {
 
   // A notification delivered into a running turn starts no turn of its own; this is where it is seen.
   on('prompt.submit', async ($, e, next) => {
+    // A prompt that says nothing of where it comes from is not known to be a task's, and counts as a message.
+    if (e.origin?.kind !== 'task-notification') pasted = taskNotice(e.text)
     await quietly(async () => {
       if (e.origin?.kind !== 'task-notification') return
       const notice = taskNotice(e.text)

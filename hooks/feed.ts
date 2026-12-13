@@ -74,6 +74,13 @@ export function foldRows(entries: readonly Entry[], max = LIST_ROWS, apart = fal
 }
 
 /**
+ * The tools of Claude Code that can start work which goes on after they answer. Any other tool's answer is not read
+ * for a task: a server's own tool may answer with a field of the same name, no notification will ever close its row,
+ * and the word in that field is the server's, not an id of Claude Code's.
+ */
+export const TASK_TOOLS: ReadonlySet<string> = new Set(['Bash', 'PowerShell', 'Agent', 'Task', 'Workflow', 'Monitor', 'Skill'])
+
+/**
  * The id of the background task a tool's answer started, if it started one: a shell command sent to the
  * background, a subagent or workflow launched to run on, a monitor.
  */
@@ -83,6 +90,17 @@ export function taskOf(result: unknown): string | undefined {
   const id = (v: unknown): string | undefined => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : undefined)
   if (r.status === 'async_launched' || r.status === 'remote_launched') return id(r.agentId) ?? id(r.taskId)
   return id(r.backgroundTaskId) ?? (typeof r.timeoutMs === 'number' ? id(r.taskId) : undefined)
+}
+
+/**
+ * The id of the task a stop ended, read from the answer of Claude Code's own `TaskStop` and for nothing else: the
+ * answer quotes the task's command, which never reaches the map. A task stopped this way sends no notification,
+ * so this answer is the only word that it ended.
+ */
+export function stopOf(result: unknown): string | undefined {
+  if (typeof result !== 'object' || result === null) return undefined
+  const id = (result as Record<string, unknown>).task_id
+  return typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id : undefined
 }
 
 /**

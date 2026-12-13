@@ -6,7 +6,7 @@ Thanks for wanting to help. lot-map is small and kept by one person in his own t
 
 - **A bug or a small fix:** open a pull request straight away.
 - **Anything larger** (a new option, a new station, a new way to draw the map, more than about 200 lines): open an issue first and say what you have in mind. Two people have already built the same feature in parallel; an issue saves that.
-- **A change to how the map looks:** attach a picture. How the map looks is the maintainer's call, and a picture is what he decides from.
+- **A change to how the map looks:** attach a picture. How the map looks is the maintainer's call, and a picture is what he decides from. The pictures of [docs/options.md](docs/options.md) are painted by the mod's own code, and the check fails when one is behind the drawing: run `node scripts/option-pictures.mjs` (it needs ffmpeg) and commit what it changed.
 - **A security problem:** not in an issue. See [SECURITY.md](SECURITY.md).
 
 ## What the mod must stay
@@ -79,17 +79,29 @@ Please translate a language you speak.
 | File | What is in it |
 | --- | --- |
 | `hooks/classify.ts` | what a call is called and where it lands (`classify`) |
+| `hooks/shell.ts` | a shell line read for its name and its station: Bash and PowerShell, wrappers, here-documents, pipes (`classifyShell`) |
+| `hooks/label.ts` | the small tools of a label: `cut`, `clean`, an address's host, and how a time, a count of tokens and a model's name are written |
 | `hooks/setup.ts` | the stations and the options made ready to use |
 | `hooks/palette.ts` | the colours |
 | `hooks/draw.ts` | the drawing (`drawMap`) |
 | `hooks/feed.ts` | the rows under the map |
-| `hooks/map.ts` | hands the five above on under their old address |
+| `hooks/map.ts` | hands `classify`, `setup`, `palette`, `draw` and `feed` on under their old address |
 | `hooks/register.tsx` | the hooks: what the mod listens to |
 | `hooks/board.ts` | the board the map is drawn from, and every write to it |
 | `hooks/pane.tsx` | the pane, drawn from the board |
 | `hooks/cost.ts` | the sums of `contextCost` |
 | `hooks/text.ts` | the words, one table per language |
+| `hooks/closed.ts` | `keepClosed`: the sessions the map is turned off in |
+| `hooks/terminal.tsx` | the map above the rows in a terminal (`terminalView`), and the loop of frames that keeps it moving |
+| `hooks/scene.ts` | the drawing read back: its shapes, and where each animation stands at a moment |
+| `hooks/raster.ts` | that drawing painted to pixels |
+| `hooks/png.ts` | a painted frame packed as a PNG |
+| `hooks/font.ts` | the letters of the picture, made by `scripts/font.mjs`; not edited by hand |
+| `hooks/braille.ts` | the braille map, for a terminal that shows no pictures |
 | `hooks/lot-map.test.tsx` | the tests |
+| `hooks/principles.test.tsx` | what [PRINCIPLES.md](PRINCIPLES.md) promises, held by tests |
+| `hooks/context.test.tsx` | the tests of `contextCost` and of the context ring |
+| `hooks/terminal.test.tsx`, `hooks/braille.test.tsx` | the tests of the two terminal maps |
 | `types/index.d.ts` | the board's shape |
 | `.claude-plugin/plugin.json` | the manifest and the options |
 

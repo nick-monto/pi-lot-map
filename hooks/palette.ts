@@ -63,7 +63,8 @@ export const lightRules = (own: Partial<Palette> = {}): string =>
     .join('')}}</style>`
 
 /** The names a person writes for the places of the palette. */
-export const COLOR_NAMES: Record<string, keyof Palette> = {
+// No prototype: a name looked up here comes from outside, and `toString` or `constructor` must find nothing.
+export const COLOR_NAMES: Record<string, keyof Palette> = Object.assign(Object.create(null), {
   background: 'ground',
   node: 'raised',
   line: 'line',
@@ -77,4 +78,4 @@ export const COLOR_NAMES: Record<string, keyof Palette> = {
   memory: 'mem',
   memoryActive: 'memHot',
   route: 'trail',
-}
+})
