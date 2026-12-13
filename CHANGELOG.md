@@ -52,7 +52,6 @@ What an outside audit of 0.15.0 found: fifteen findings. Eleven are closed here 
 ## 0.14.2 (2026-11-28)
 
 - Fixed: a background task that Claude stopped kept its row until the session ended: the list said it ran, its station stayed lit and the line of what runs now counted it. A task stopped with `TaskStop` sends no notification, and a notification was all that closed a row. The row now closes on the answer to the stop, as ended and not as a fault. From that answer the mod takes the task's id and nothing else; [PRIVACY.md](PRIVACY.md) names it. (#161)
-
 ## 0.14.1 (2026-11-22)
 
 What an outside audit of 0.14.0 found: six findings, all closed here, with the lines found beside them. None put content into a label or changed a call: five showed a command that reaches the network on Files or Shell. One thing you may notice is marked **Changed**.
@@ -123,6 +122,7 @@ All but the new option come from a security review of 0.12.1. The first is a vul
 - A new page, [docs/options.md](docs/options.md), shows the options that change what you see with a picture of each value, and `motion` as two GIFs. `scripts/option-pictures.mjs` paints the map's pictures with the mod's own code. (#126)
 - PRINCIPLES.md: what `contextWindow` set to `compaction` costs (15 ms at a session's first step with 34k tokens in the context; a long session is not measured), that with `guardedHooks` off the window is read again only on a change of model, and that the terminal picture's share of a processor core is the measuring machine's. (#122)
 - Inside: the surface check lists what each engine call is given first, so a call that asks for more than it did changes `scripts/surface.txt` (the `breakdown` of `contextWindow` had not), it reads every file of `hooks/`, and it runs under `TERM=linux`; two more tests of the principles; `hooks/raster.ts` is three files, `scene.ts`, `raster.ts` and `png.ts`; three more tests have the time they take on a slow runner. (#119, #120, #123, #125)
+
 ## 0.11.0 (2026-11-19)
 
 - New option `contextWindow`: with `compaction` the ring and its percentage measure the context against the auto-compact window, such as one set with `autoCompactWindow`, where it is smaller than the model's; at 450k tokens of a 1M model with compaction at 600k it reads 75%, not 45%. `model`, as before, stays the default. For this the mod asks Claude Code how the context divides up, at a session's first model step and again after a compaction or a change of model, and takes only the window's size from the answer; PRIVACY.md says so. Contributed by philarete173. (#97, #101)
@@ -146,6 +146,7 @@ All but the new option come from a security review of 0.12.1. The first is a vul
 - The ids of calls a hook refused, which the mod remembers until each call comes by, are held to the newest 64. (#93)
 - README: the list of what the braille map leaves out has one more line, a subagent's call leaving from the Agents station; in braille every call flies from the centre. (#95)
 - Inside: a test holds an inventory of everything the first drawing shows against the braille map, and the check holds the README's list to it; `hooks/register.tsx` keeps the hooks, and the board, the pane and the sums of `contextCost` have files of their own. (#95, #96)
+
 ## 0.9.0 (2026-11-16)
 
 - Fixed: in iTerm2, `terminalView: picture` made iTerm2's memory grow without limit. iTerm2 keeps every picture it is sent until its tab is closed: measured in iTerm2 3.7.7, a moving map took about 2 MB a frame, 17 GB in five minutes. In iTerm2 the picture is now off and a line above the rows says so; `braille` gives the map there. kitty, Ghostty and other terminals keep the picture. For this the mod reads `TERM_PROGRAM` and `LC_TERMINAL`, which PRIVACY.md names. Reported by castigator. (#81, #82)
