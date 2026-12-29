@@ -1,6 +1,6 @@
 {
   "name": "lot-map",
-  "version": "0.16.0",
+  "version": "0.16.4",
   "description": "A live map beside the chat: memory, files, shell, web, model, agents, skills and hooks light up as they are used",
   "author": {
     "name": "Aleksei Volodin",
@@ -237,7 +237,7 @@
       "type": "number",
       "title": "Terminal picture frame rate",
       "default": 5,
-      "description": "For the terminal picture: the most frames a second it is painted at while the map moves, a whole number from 1 to 30. At 5, the mod's own, it sends no more in a second than a terminal was seen to show. Above 5 it sends more: a terminal may then stop showing the picture until the map stands still, as kitty did on macOS, and the frames take more of a processor core. If the map goes away while it moves, lower it."
+      "description": "For the terminal picture: the most frames a second it is painted at while the map moves, a whole number from 1 to 30. At 5, the mod's own, it sends no more in a second than a terminal was seen to show. Above 5 it sends more: a terminal may then stop showing the picture until the map stands still, as kitty did on macOS, and the frames take more of a processor core. If the map goes away while it moves, lower it. In iTerm2 it stays at about 5."
     }
   }
 }

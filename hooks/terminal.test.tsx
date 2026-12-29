@@ -1,7 +1,8 @@
 // The map's picture in a terminal: the painter that makes it, and the pane that shows it to a person who asked for it.
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { test } from '../tests/kit'
 import type { Board, Entry } from '../types'
 import { TRAIL_FADE_MS, TRAIL_HOLD_MS, drawMap, setupFrom } from './map'
 import { MAX_IMAGE_BYTES, fromBase64, imageSource } from './png'
@@ -532,25 +533,128 @@ for (const [what, variables] of [
   ['in its own window', { TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.8' }],
   ['over ssh or inside tmux', { TERM_PROGRAM: 'tmux', TERM_PROGRAM_VERSION: '3.5a', LC_TERMINAL: 'iTerm2', LC_TERMINAL_VERSION: '3.7.8' }],
 ] as const) {
-  test(`in iTerm2 3.7.8, ${what}, the picture is back and its frames are sent`, { options: PICTURE }, async ($, on) => {
+  test(`in iTerm2 3.7.8, ${what}, the picture is back and it moves`, { options: PICTURE }, async ($, on) => {
     const clock = mock.clock(on, { now: 1_000_000 })
     mock.env(on, variables)
-    let frames = 0
-    on('ui.blit', () => {
-      frames++
-      return { value: {} }
-    })
+    on('ui.blit', () => ({ value: {} }))
     on('tool.call', () => ({ result: { backgroundTaskId: 'b1' } }))
     await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build it', run_in_background: true })
 
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Image' }))?.key).toBe('map')
+    const first = await turnsOf(ui)
+    expect(first.map(f => f.key)).toEqual(['map-0', 'map-1'])
     expect(await ui.find({ type: 'Text', text: /No picture in iTerm2/ })).toBeUndefined()
     await clock.advance(5000)
-    expect(frames).toBeGreaterThan(0)
+    expect((await turnsOf(ui)).map(f => f.png)).not.toEqual(first.map(f => f.png))
     await ui.unmount()
   })
 }
+
+/** The two frames that take turns in iTerm2, the one on show first. */
+const turnsOf = async (ui: { findAll: (by: { type: 'Image' }) => Promise<{ key?: string; props: Record<string, unknown> }[]> }): Promise<{ key: string; png: string }[]> =>
+  (await ui.findAll({ type: 'Image' })).map(image => ({ key: image.key ?? '', png: (image.props.source as { png: string }).png }))
+
+const IN_ITERM2 = { TERM_PROGRAM: 'iTerm.app', TERM_PROGRAM_VERSION: '3.7.10' } as const
+
+// Issue #189: iTerm2 3.7.10 shows nothing in a picture's place while its next frame loads.
+test('in iTerm2 no frame is ever sent to the Image on show: it loads in the one out of sight, and then the two change places', { options: PICTURE, timeoutMs: 60_000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  mock.env(on, IN_ITERM2)
+  const blits: { key: string; png: string }[] = []
+  on('ui.blit', (_, e) => {
+    blits.push({ key: e.key, png: ('source' in e ? (e.source as { png: string }) : { png: '' }).png })
+    return { value: {} }
+  })
+  on('tool.call', () => ({ result: { backgroundTaskId: 'b1' } }))
+  await $.tool.call({ tool: 'Bash', command: 'make', description: 'Build it', run_in_background: true })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Both stand in one box as high as one picture, which cuts off the second.
+  const image = await ui.find({ type: 'Image' })
+  const box = (await ui.findAll({ type: 'Box' })).find(b => b.props.overflow === 'hidden')
+  expect([box?.props.height, box?.props.width, box?.props.flexDirection]).toEqual([image?.props.rows, image?.props.columns, 'column'])
+
+  let last = await turnsOf(ui)
+  let loads = 0
+  let turns = 0
+  const shown = new Set([last[0]!.png])
+  const shownAt: number[] = []
+  let loadedAt = 0
+  for (let ms = 0; ms < 2000; ms += 20) {
+    await clock.advance(20)
+    const next = await turnsOf(ui)
+    const held = (key: string): string | undefined => last.find(f => f.key === key)?.png
+    if (next[0]!.key === last[0]!.key) {
+      // The frame on show is the one that was there.
+      expect(next[0]!.png).toBe(last[0]!.png)
+      if (next[1]!.png !== last[1]!.png) {
+        loads++
+        loadedAt = ms
+      }
+    } else {
+      // They changed places: each still holds its frame, and the one that came on show had time to load.
+      turns++
+      for (const f of next) expect(f.png).toBe(held(f.key))
+      expect(ms - loadedAt).toBeGreaterThanOrEqual(60)
+      shownAt.push(ms)
+      shown.add(next[0]!.png)
+    }
+    last = next
+  }
+  expect(turns).toBeGreaterThanOrEqual(6)
+  expect(turns).toBeLessThanOrEqual(10)
+  expect(Math.abs(loads - turns)).toBeLessThanOrEqual(1)
+  // Another frame each time, and none of them by a blit but the one that asks whether pictures show here.
+  expect(shown.size).toBe(turns + 1)
+  expect(blits.map(b => b.key)).toEqual(['map-1'])
+  await ui.unmount()
+})
+
+test('in iTerm2 the picture stands still at rest, a change of the board brings a new frame, and a pane opened again shows the last one', { options: PICTURE, timeoutMs: 30_000 }, async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  mock.env(on, IN_ITERM2)
+  on('ui.blit', () => ({ value: {} }))
+  on('tool.call', () => ({ result: {} }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await clock.advance(2000)
+  const atRest = await turnsOf(ui)
+  await clock.advance(2000)
+  expect(await turnsOf(ui)).toEqual(atRest)
+
+  await $.tool.call({ tool: 'Read', file_path: '/a/b/c.py' })
+  // The drawing that brings the news sends nothing to the Image on show.
+  expect((await turnsOf(ui))[0]).toEqual(atRest[0])
+  await clock.advance(500)
+  const moved = (await turnsOf(ui))[0]!.png
+  expect(moved).not.toBe(atRest[0]!.png)
+
+  // Once the pulse and the glow are over, what a pane opened again is given is the map as it stood, not its first frame.
+  await clock.advance(70_000)
+  const last = await turnsOf(ui)
+  // At rest again: neither frame changes, nor do they change places, looked at often enough to see either.
+  for (let i = 0; i < 15; i++) {
+    await clock.advance(70)
+    expect(await turnsOf(ui)).toEqual(last)
+  }
+  const settled = last[0]!.png
+  await ui.unmount()
+  const again = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await turnsOf(again))[0]!.png).toBe(settled)
+  expect(settled).not.toBe(atRest[0]!.png)
+  await again.unmount()
+})
+
+test('in iTerm2, too, where pictures do not show the pane keeps to the rows', { options: PICTURE }, async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  mock.env(on, IN_ITERM2)
+  on('ui.blit', () => ({ value: { deny: 'the Image draws its alt there' } }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await turnsOf(ui)).length).toBe(2)
+  await clock.advance(100)
+  expect((await turnsOf(ui)).length).toBe(0)
+  expect(await ui.find({ type: 'Text', text: /Nothing yet/ })).toBeDefined()
+  await ui.unmount()
+})
 
 test('a terminal that is not iTerm2 keeps its picture', { options: PICTURE }, async ($, on) => {
   on('clock.now', () => ({ value: 1_000_000 }))

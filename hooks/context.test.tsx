@@ -1,11 +1,13 @@
 // `contextCost`: what each call added to the context, on its row on every surface and as each station's sum on every drawing.
-import { expect, test } from 'claude-code/testing'
+import { expect } from 'claude-code/testing'
 
 import { paintBraille, rowsOf, sumsFit } from './braille'
 import { charged, stepCosts } from './cost'
+import type { Called } from './cost'
 import { STATIONS, drawMap, formatTokens, foldRows, setupFrom } from './map'
 import { hasGlyph, paint } from './raster'
 import { parseMap } from './scene'
+import { test } from '../tests/kit'
 import type { Board, Entry } from '../types'
 
 // The tests of cost print their figures. The types a mod is checked against have no console, so the tests name it.
@@ -287,6 +289,26 @@ test('many calls at one station give their rows no figure, but the station its w
   await ui.unmount()
 })
 
+test('a call that has left the board takes its share of the step with it, and its station gets it', { options: COST, timeoutMs: 30_000 }, async ($, on) => {
+  const k = kit($, on)
+  await k.step(0)
+  // One step's two calls: a subagent the main loop waits for, and beside it a small read that comes after ninety rows of the subagent's own.
+  await k.call('Agent', { description: 'Review', prompt: 'x' })
+  for (let i = 0; i < 45; i++) {
+    await k.step(i, 'a1')
+    await k.call('Bash', { command: 'make', description: 'Build' }, 'a1')
+  }
+  await k.call('Read', { file_path: '/a/b/small.ts' })
+  k.set(60_000)
+  await k.step(1)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /~\+25k$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\+50k$/ })).toBeUndefined()
+  // Agents and Files, a call each.
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source).split('>1 · 25k</text>').length - 1).toBe(2)
+  await ui.unmount()
+})
+
 test('a call whose step was the last of its turn, one before a compaction and a subagent\'s call get no figure', { options: COST }, async ($, on) => {
   const k = kit($, on)
   await k.step(0)
@@ -322,27 +344,36 @@ test('the order of a step is kept apart from the engine: a call is answered by t
   // The first step answers no call and only sets the mark.
   const first = costs.stepEnded(costs.stepStarted(), 10_000)
   expect(first).toEqual({ calls: [], before: undefined, after: 10_000 })
-  costs.called('a')
+  const a: Called = { id: 'a', station: 'files' }
+  const b: Called = { id: 'b', station: 'shell' }
+  const c: Called = { id: 'c', station: 'web' }
+  costs.called(a)
   const second = costs.stepEnded(costs.stepStarted(), 14_000)
-  expect(second).toEqual({ calls: ['a'], before: 10_000, after: 14_000 })
+  expect(second).toEqual({ calls: [a], before: 10_000, after: 14_000 })
   const board: Board = { entries: [call('a', 'files'), call('b', 'shell')], counts: {} }
   const after = charged(board, second?.calls ?? [], second?.before, second?.after)
   expect(after.entries.map(e => e.tokens)).toEqual([4000, undefined])
   expect(after.spent).toEqual({ files: 4000 })
   // A call made in the turn's last step, and one made before a compaction, are answered by no step.
-  costs.called('b')
+  costs.called(b)
   costs.turnEnded()
   expect(costs.stepStarted()).toEqual([])
-  costs.called('c')
+  costs.called(c)
   costs.compacted()
   expect(costs.stepEnded(costs.stepStarted(), 3000)).toEqual({ calls: [], before: undefined, after: 3000 })
-  // Nothing to put anywhere leaves the board as it was: no reading before, a context that shrank, a call not on the board.
-  expect(charged(board, ['a'], undefined, 5000)).toBe(board)
-  expect(charged(board, ['a'], 5000, 4000)).toBe(board)
-  expect(charged(board, ['gone'], 1000, 5000)).toBe(board)
+  // Nothing to put anywhere leaves the board as it was: no reading before, a context that shrank, many calls at several stations.
+  expect(charged(board, [a], undefined, 5000)).toBe(board)
+  expect(charged(board, [a], 5000, 4000)).toBe(board)
+  expect(charged(board, [a, b, c, { id: 'd', station: 'files' }], 1000, 5000)).toBe(board)
+  // A call whose row has left the board: its station gets its part, no row does, and the call beside it keeps to its own.
+  const gone: Called = { id: 'gone', station: 'agents' }
+  expect(charged(board, [gone], 1000, 5000)).toEqual({ ...board, spent: { agents: 4000 } })
+  const beside = charged(board, [gone, a], 1000, 5000)
+  expect(beside.spent).toEqual({ agents: 2000, files: 2000 })
+  expect(beside.entries.map(e => [e.tokens, e.shared])).toEqual([[2000, true], [undefined, undefined]])
   // Off, it keeps nothing and no step has anything to put.
   const off = stepCosts(false)
-  off.called('a')
+  off.called(a)
   expect(off.stepStarted()).toEqual([])
   expect(off.stepEnded([], 5000)).toBeUndefined()
 })

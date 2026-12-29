@@ -16,7 +16,7 @@ These are not style. A change that breaks one of them will not be merged. [PRINC
 - **It watches and changes nothing.** Every hook passes the event on as it came and returns what came back as it was: no input, result, prompt, context or permission decision is touched.
 - **A label holds a name, never content.** No command line, query, file text, path beyond its last two parts, or address beyond its host. The list is in the [README](README.md#what-it-shows-and-what-it-keeps) and in [PRIVACY.md](PRIVACY.md); if your change makes the mod read or keep something new, say so in the pull request.
 - **No network, no files, no processes.** The mod uses the engine's calls and nothing else.
-- **A fault on the map never reaches the work.** Engine calls go through `quietly`; a broken board must not stop a tool call or a turn.
+- **A fault on the map never reaches the work.** Engine calls go through `quietly`, and what an event puts on the board goes through `later`, which the event does not wait for; a broken or a slow board must not stop a tool call or a turn.
 - **What a user has today stays as it is.** A new option's default keeps the present behaviour.
 - **The map stays calm.** Ten stations, one line of now, one line per row. New information goes into one of those or into an option, not into a new element.
 
@@ -36,7 +36,7 @@ claude plugin test .
 node scripts/check-surface.mjs
 ```
 
-None of them needs an account. The third holds the mod to the list of what it hooks and calls, [`scripts/surface.txt`](scripts/surface.txt); if your change adds an engine call or reads something new, it fails until you run it with `--write`, and the changed list is part of your pull request. To see your change live, point Claude Code at your checkout:
+None of them needs an account. The third holds the mod to the list of what it hooks and calls, [`scripts/surface.txt`](scripts/surface.txt); if your change adds an engine call or reads something new, it fails until you run it with `--write`, and the changed list is part of your pull request. It also refuses, whatever the list says, what [`scripts/outside.mjs`](scripts/outside.mjs) names: a `fetch` or an `eval`, an import from outside `hooks/` and `types/`, the engine under any name but `$`, a file Claude Code would load beside the mod. To see your change live, point Claude Code at your checkout:
 
 ```bash
 claude --plugin-dir .
@@ -58,7 +58,7 @@ CI runs all three, and the pi tests, on every pull request. On your first one a 
 
 - **Open it against `next`, not `main`.** Installs follow `main`, so it changes only at a release; `next` collects what the next release will hold. Branch from `next` too.
 - **One thing per pull request.** A fix and a feature are two.
-- **A test for what you changed.** Tests here state behaviour in their names (`a password never reaches a label…`); add yours the same way, and for a bug, one that fails without the fix.
+- **A test for what you changed.** Tests here state behaviour in their names (`a password never reaches a label…`); add yours the same way, and for a bug, one that fails without the fix. Take `test` from `../tests/kit` and the rest from `claude-code/testing`: no event waits for the map, and that `test` lets the map's work end before your test looks at it.
 - **Say what you checked and what you did not:** the commands, the Claude Code version, the system, and whether you saw it in the desktop app or a terminal.
 - **Leave the version, `CHANGELOG.md` and the version line of `PRIVACY.md` alone.** They are written at release, and the changelog credits you by your GitHub login.
 - **Code written with an AI assistant is welcome**; most of this repository is. You answer for it all the same: read the diff and run the tests before you send it.
@@ -88,6 +88,7 @@ Please translate a language you speak.
 | `hooks/map.ts` | hands `classify`, `setup`, `palette`, `draw` and `feed` on under their old address |
 | `hooks/register.tsx` | the hooks: what the mod listens to |
 | `hooks/board.ts` | the board the map is drawn from, and every write to it |
+| `hooks/models.ts` | the last model of each folder, kept between sessions |
 | `hooks/pane.tsx` | the pane, drawn from the board |
 | `hooks/cost.ts` | the sums of `contextCost` |
 | `hooks/text.ts` | the words, one table per language |
@@ -102,6 +103,8 @@ Please translate a language you speak.
 | `hooks/principles.test.tsx` | what [PRINCIPLES.md](PRINCIPLES.md) promises, held by tests |
 | `hooks/context.test.tsx` | the tests of `contextCost` and of the context ring |
 | `hooks/terminal.test.tsx`, `hooks/braille.test.tsx` | the tests of the two terminal maps |
+| `tests/kit.ts` | the `test` the tests use, which waits for the map's work |
+| `scripts/check-surface.mjs`, `scripts/outside.mjs` | what the mod may hook, call and name |
 | `types/index.d.ts` | the board's shape |
 | `.claude-plugin/plugin.json` | the manifest and the options |
 

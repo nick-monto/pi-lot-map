@@ -7,7 +7,9 @@
 //   3. what the README says the braille map leaves out is what the inventory in `hooks/braille.test.tsx` leaves out.
 // Run from the repository's root: `node scripts/check-surface.mjs` (add `--write` to rewrite surface.txt).
 import { execFileSync } from 'node:child_process'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+
+import { besideOf, faultsOf, isSource, ownFaults } from './outside.mjs'
 
 const here = new URL('.', import.meta.url)
 const fail = message => {
@@ -24,7 +26,8 @@ const read = url => lf(readFileSync(url, 'utf8'))
 
 // Every file of the mod itself: all of `hooks/` but the tests.
 // Read through its folders too, so that a file moved into one stays in the check.
-const SOURCES = readdirSync(new URL('../hooks/', here), { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name)).sort()
+const filesIn = folder => readdirSync(new URL(`../${folder}/`, here), { recursive: true }).map(name => `${folder}/${String(name).replace(/\\/g, '/')}`).filter(name => statSync(new URL(`../${name}`, here)).isFile()).sort()
+const SOURCES = filesIn('hooks').filter(isSource).map(name => name.slice('hooks/'.length))
 const sourceOf = file => read(new URL(`../hooks/${file}`, here))
 
 /** Where the bracket opened at `from` closes, past strings, comments and nested brackets. */
@@ -126,18 +129,14 @@ if (process.argv.includes('--write')) {
 const OUTSIDE = /\$\.(fs|process|model|net|http|agent|tool|audio|session\.append|prompt)\b/
 for (const line of surface.split('\n')) if ((line.includes(' calls: ') || line.includes(' arguments: ')) && OUTSIDE.test(line)) fail(`a call that reaches outside the session: ${line}`)
 for (const line of surface.split('\n')) if (/ hooks: (prompt\.compose|session\.append|tool\.describe|tool\.check)/.test(line)) fail(`a hook that can change what the model is sent or what is allowed: ${line}`)
-const ALL = SOURCES.map(sourceOf).join('\n')
-if (/\b(fetch|XMLHttpRequest|WebSocket|EventSource|require|eval|Function)\s*\(|\bimport\s*\(|\bnew\s+(?:Function|WebSocket|EventSource|XMLHttpRequest)\b|\bsendBeacon\b/.test(ALL))
-  fail('the hooks module names fetch, a socket, eval or a dynamic import')
-// A file of the mod imports the mod's own files and the engine's types, and nothing else: no `node:fs`, no package.
-for (const from of ALL.matchAll(/^\s*(?:import|export)\b[^'"\n]*\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm)) {
-  const what = from[1] ?? from[2] ?? ''
-  if (!/^\.{1,2}\//.test(what) && what !== 'claude-code') fail(`the hooks module imports ${what}`)
-}
+// The mod's own files, read as text: what they name, what they import, and what would be loaded beside them.
+for (const fault of ownFaults()) fail(fault)
+for (const fault of faultsOf(Object.fromEntries([...filesIn('hooks'), ...filesIn('types')].map(name => [name, read(new URL(`../${name}`, here))])))) fail(fault)
+const manifest = JSON.parse(read(new URL('../.claude-plugin/plugin.json', here)))
+for (const fault of besideOf(manifest, JSON.parse(read(new URL('../.claude-plugin/marketplace.json', here))), readdirSync(new URL('../', here)))) fail(fault)
 
 // ---- 2. the defaults ---------------------------------------------------------------------------------
 
-const manifest = JSON.parse(read(new URL('../.claude-plugin/plugin.json', here)))
 const documented = JSON.stringify(Object.fromEntries(Object.entries(manifest.userConfig).map(([name, field]) => [name, field.default])))
 const held = /^const DEFAULTS = (\{.*\})$/m.exec(read(new URL('../hooks/principles.test.tsx', here)))?.[1]
 if (held === undefined) fail('hooks/principles.test.tsx has no `const DEFAULTS = {…}` line')

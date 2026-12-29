@@ -1,7 +1,9 @@
 // What PRINCIPLES.md promises, held by tests. A principle that has no test here is named there as unproven.
-import { expect, test } from 'claude-code/testing'
+import { expect, test as kitTest } from 'claude-code/testing'
 
+import { test } from '../tests/kit'
 import type { Board } from '../types'
+import { BEHIND, inOrder } from './board'
 import { afterClose } from './closed'
 import { STATIONS, classify, clean, drawMap, foldRows, setupFrom } from './map'
 import { imageSource } from './png'
@@ -258,8 +260,10 @@ const timed = (times: number, work: (i: number) => void): number => {
 }
 
 // Many times the measured figures, as the other budgets are: 1 ms to read a drawing, 20 ms for a frame at work.
+// A frame had 100 ms until Claude Code 2.1.339, which runs this code several times slower than 2.1.337 did: 11.7 ms a
+// frame became 78.0 ms on an Apple M1 Pro, and a CI runner took 114 to 197 ms on the days it was read (2026-12-20).
 const READING_BUDGET_MS = 20
-const FRAME_BUDGET_MS = 100
+const FRAME_BUDGET_MS = 400
 
 const ORDINARY: [string, Record<string, unknown>][] = [
   ['Bash', { command: 'cd /a/b && sudo env X=1 git -C dir push origin main | tee out.log; find . -name "*.ts" -exec grep -l foo {} +', description: 'Push' }],
@@ -387,6 +391,103 @@ test('principle 4: with the engine refusing every call the mod makes, each event
   expect(await $.session.compact({ trigger: 'manual', messages: TALK } as never)).toEqual(expect.objectContaining({ skip: 'kept' }))
   expect(await $.turn.start({ text: 'hello', turnId: 't1' } as never)).toEqual(expect.objectContaining({ turnId: 't1' }))
   expect(await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'end' } as never)).toEqual(expect.objectContaining({ text: 'kept' }))
+})
+
+// The kit's own `test`: it measures when an event comes back, so nothing here waits for the map. The kit lets a hook that
+// never answers go after ten seconds, so an event that waited for the map would come back after ten or more.
+kitTest('principle 4: with the engine never answering the map, each event goes through as fast as ever', { timeoutMs: 25_000 }, async ($, on) => {
+  for (const call of ['state.get', 'state.set', 'store.get', 'store.set', 'store.keys', 'clock.now', 'session.usage', 'session.surfaces', 'command.register', 'ui.open'] as const) on(call as never, (() => new Promise(() => {})) as never)
+  let ranAt = 0
+  on('tool.call', () => {
+    ranAt = now()
+    return { result: { ok: true } }
+  })
+  on('classic.PreToolUse', () => ({}))
+  on('prompt.submit', (_, e) => ({ text: e.text }) as never)
+  on('classic.UserPromptSubmit', () => ({ additionalContext: ['x'] }))
+  on('classic.SessionStart', () => ({ additionalContext: ['x'] }))
+  on('skill.prompt', (_, e) => ({ text: e.text }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.compact', () => ({ skip: 'kept' }) as never)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }) as never)
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'kept', toolUses: [] } as never
+  })
+  on('turn.complete', () => ({ text: 'kept' }))
+
+  const events: Record<string, () => Promise<unknown>> = {
+    'session.start': () => $.session.start({ cwd: '/w', surface: 'desktop', isInteractive: true }),
+    'classic.SessionStart': () => $.classic.SessionStart({ source: 'startup' } as never),
+    'prompt.submit': () => $.prompt.submit({ text: 'hello' } as never),
+    'classic.UserPromptSubmit': () => $.classic.UserPromptSubmit({ prompt: 'x', permission_mode: 'default' } as never),
+    'turn.start': () => $.turn.start({ text: 'hello', turnId: 't1' } as never),
+    'turn.step': async () => {
+      for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1 } as never)) void _
+    },
+    'tool.call': () => $.tool.call({ tool: 'Read', file_path: '/a' }),
+    'skill.prompt': () => $.skill.prompt({ skill: 'pdf', text: 'body' } as never),
+    'session.compact': () => $.session.compact({ trigger: 'manual', messages: TALK } as never),
+    'turn.complete': () => $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'end' } as never),
+  }
+  // The first event also pays for loading the mod.
+  await $.prompt.submit({ text: 'first' } as never)
+  const took: Record<string, number> = {}
+  let calledAt = 0
+  for (const [name, event] of Object.entries(events)) {
+    calledAt = now()
+    await event()
+    took[name] = now() - calledAt
+    if (name === 'tool.call') took['before the tool ran'] = ranAt - calledAt
+  }
+  // Twice more, once the map's work has begun to pile up.
+  for (const again of [1, 2]) {
+    calledAt = now()
+    await $.tool.call({ tool: 'Read', file_path: '/a' })
+    took[`tool.call again, ${again}`] = now() - calledAt
+  }
+  expect(Object.entries(took).filter(([, ms]) => ms > 2_000).map(([name, ms]) => `${name}: ${Math.round(ms)} ms`)).toEqual([])
+})
+
+test('principle 4: the map\'s work is done in the order it was asked for, and a piece that never ends does not stop the rest for good', async () => {
+  const breath = async (): Promise<void> => {
+    for (let i = 0; i < 2000; i++) await Promise.resolve()
+  }
+  // One at a time, in order, however long each takes; a piece that fails answers with nothing and holds nobody.
+  const later = inOrder()
+  const done: string[] = []
+  let going = 0
+  let most = 0
+  const piece = (name: string, trips: number) => async (): Promise<string> => {
+    most = Math.max(most, ++going)
+    for (let i = 0; i < trips; i++) await Promise.resolve()
+    going--
+    done.push(name)
+    return name
+  }
+  const answers = [later(piece('slow', 200)), later(piece('quick', 0)), later(async () => { throw new Error('refused') }), later(piece('last', 5))]
+  // Nothing has started in the caller's own step: the event goes on first.
+  expect(going).toBe(0)
+  expect(await Promise.all(answers)).toEqual(['slow', 'quick', undefined, 'last'])
+  expect(done).toEqual(['slow', 'quick', 'last'])
+  expect(most).toBe(1)
+
+  // One that never answers holds those behind it until BEHIND of them wait, and then they go on, in order.
+  let letGo = (): void => {}
+  const stuck = later(() => new Promise<string>(answer => { letGo = () => answer('late') }))
+  const after: number[] = []
+  for (let i = 0; i < BEHIND; i++) void later(async () => after.push(i))
+  await breath()
+  expect(after).toEqual([])
+  void later(async () => after.push(BEHIND))
+  await breath()
+  expect(after).toEqual(Array.from({ length: BEHIND + 1 }, (_, i) => i))
+  // Its answer coming late is still its own, and the work goes on one piece at a time.
+  letGo()
+  expect(await stuck).toBe('late')
+  most = 0
+  await Promise.all([later(piece('a', 50)), later(piece('b', 0)), later(piece('c', 5))])
+  expect(done.slice(-3)).toEqual(['a', 'b', 'c'])
+  expect(most).toBe(1)
 })
 
 test('principle 4: with keepClosed and the engine refusing every call the mod makes, a pane closed by hand still closes', async () => {

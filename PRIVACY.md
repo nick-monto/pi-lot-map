@@ -2,7 +2,7 @@
 
 lot-map is a mod for Claude Code, and an extension for pi and omp, that draws a map of the work in a pane beside the chat or above the editor. It runs inside those hosts on your computer. There is no lot-map service and no account: nothing the mod sees leaves your machine through it, and the one thing it serves, the drawing, goes to your own browser on `127.0.0.1`.
 
-This page describes version 0.16.0. It changes only together with the code, and the [changelog](CHANGELOG.md) says when it did.
+This page describes version 0.16.4. It changes only together with the code, and the [changelog](CHANGELOG.md) says when it did.
 
 ## What the mod is handed
 
@@ -18,10 +18,11 @@ The mod does not look for personal data and has no use for it. It takes a name f
 - a subagent: the short description it was started with; with `subagentNames` on, its first 40 characters on that subagent's model steps as well;
 - those descriptions are written by the model, and the mod shows them as written, up to 120 characters: it does not check what they say;
 - a background task's report: that it ended and whether it failed; from the answer to a stop of one, the task's id alone;
+- a model request, a compaction or a turn: that it failed, was refused or was interrupted, never the words of the error or of the answer;
 - a hook's refusal: the name of the tool it stopped, and its first line only if you turn `hookReasons` on;
 - context a hook added: that it was added, and record numbers only if you turn `hookRecords` on.
 
-The mod asks for five things by itself, all environment variables, and only for the map in a terminal. `COLORFGBG`, with `terminalView` set to `picture` or `braille` and `theme` on `auto`: it holds the terminal's colour numbers, by which the map above the rows is painted light or dark. `TERM_PROGRAM` and `LC_TERMINAL`, with `terminalView` set to `picture`: they name the terminal program. In iTerm2, also one of `TERM_PROGRAM_VERSION` and `LC_TERMINAL_VERSION`: iTerm2's version, since before 3.7.8 the picture stays off. The mod keeps the two answers for the session, light or dark and whether the picture is off, and nothing else from them, and reads no other variable.
+The mod asks for five things by itself, all environment variables, and only for the map in a terminal. `COLORFGBG`, with `terminalView` set to `picture` or `braille` and `theme` on `auto`: it holds the terminal's colour numbers, by which the map above the rows is painted light or dark. `TERM_PROGRAM` and `LC_TERMINAL`, with `terminalView` set to `picture`: they name the terminal program. In iTerm2, also one of `TERM_PROGRAM_VERSION` and `LC_TERMINAL_VERSION`: iTerm2's version, since before 3.7.8 the picture stays off, and from then on its frames load out of sight. The mod keeps the two answers for the session, light or dark and whether this is iTerm2 and one that shows the picture, and nothing else from them, and reads no other variable.
 
 With `contextWindow` set to `compaction`, it also asks Claude Code how the context divides up, at a session's first model step and again after a compaction or a change of model. The answer names the memory files, MCP tools and skills in the context; the mod takes from it only the size of the auto-compact window, a number, and holds it in its own memory for the session, not in Claude Code's state.
 
@@ -30,7 +31,7 @@ With `keepClosed` on, it also asks Claude Code for the session's id, when a sess
 ## What it keeps
 
 - **During a session:** the rows of the map, which of them you opened to read whole, the counters under the stations and the last model step, in Claude Code's state for the session. With `contextCost` on, also a number of tokens on a row and a sum per station: how much the context grew, taken from the same figure as the ring's percentage. They are gone when the session ends.
-- **Between sessions:** one value per folder, the name of the model last used there, so that the map can show a change of model. It is stored in Claude Code's own store for the plugin, on your computer, under a mark made from the folder's path: sixteen hex digits, from which the path cannot be read back, though someone who guesses a path can make its mark and compare. Versions up to 0.15.2 stored it under the path itself, which usually contains your account name. At the start of a session the mod lists the keys of its own store, moves each value kept under a path to its folder's mark and removes that key, for every folder at once.
+- **Between sessions:** the name of the model last used in each folder, so that the map can show a change of model. It is one list in Claude Code's own store for the plugin, on your computer: a mark made from the folder's path beside the model's name, for the 200 folders used last, in the order they were used. The mark is sixteen hex digits, from which the path cannot be read back, though someone who guesses a path can make its mark and compare. Versions up to 0.16.3 stored a value of its own for each folder, without an end, and versions up to 0.15.2 stored it under the path itself, which usually contains your account name. At the start of a session the mod lists the keys of its own store, moves those values into the list, the newest first while there is room, and removes their keys, for every folder at once.
 - **Between sessions, with `keepClosed` on:** the ids of the sessions you turned the map off in, by closing the pane or with `/lot-map off`, so that it stays closed when you come back. A session's id is the name Claude Code gives its transcript; nothing else of the session is kept. The list holds the 200 newest, in the same store, and a session turned on again leaves it.
 - **Between sessions, from the VS Code pane:** how far you zoomed the map out and whether you hid it, a number and a yes or no, the same for every folder. They are in the same store and say nothing of what the map showed.
 - **Your options** (language, colours, memory servers and the rest) are kept by Claude Code in your settings, as for any plugin.

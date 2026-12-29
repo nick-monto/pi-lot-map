@@ -1,6 +1,7 @@
 // The braille map in a terminal: the drawing in cells, and the pane that shows it to a person who asked for it.
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock } from 'claude-code/testing'
 
+import { test } from '../tests/kit'
 import type { Board, Entry } from '../types'
 import { ENDLESS_FOR_MS, FRAME_MS, brailleSize, nextFrameIn, packCells, paintBraille, placesOf, rowsOf } from './braille'
 import { STATIONS, drawMap, setupFrom } from './map'

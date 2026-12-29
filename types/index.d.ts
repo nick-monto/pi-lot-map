@@ -20,6 +20,8 @@ export type Entry = {
   task?: string
   /** A moment the map marks: the model changed, or the answer is ready. */
   mark?: 'switch' | 'done'
+  /** On the answer's row: how long the whole turn took, in ms, as the engine counts it. */
+  turnMs?: number
   /** With `contextCost`: about how many tokens the context grew by with this call's answer. A number, never content. */
   tokens?: number
   /** The growth was one step's, shared evenly with the other calls of that step: shown with `~`. */

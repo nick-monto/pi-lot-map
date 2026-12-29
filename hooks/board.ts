@@ -12,7 +12,7 @@ const KEEP = 80
 const CREW = 12
 
 // Change the tag when a field of Entry or Board changes: it declines what an earlier version stored.
-const board = atom({ plugin: 'lot-map', key: 'board' } as const, { entries: [], counts: {} } as Board, { shape: 'board-4' })
+const board = atom({ plugin: 'lot-map', key: 'board' } as const, { entries: [], counts: {} } as Board, { shape: 'board-5' })
 
 /** The board as it stands. The engine lists what a module reads and writes from the file that names the atom, so every read and write of the board is made here. */
 export function readBoard($: EngineInterface): Promise<Board> {
@@ -32,30 +32,6 @@ export const idOf = (now: number, count: number, random: number): string => `${n
 
 export const newId = (now: number): string => idOf(now, made++, Math.random())
 
-/**
- * A folder's mark in the store: sixteen hex digits made from its path, in place of the path, which usually holds an
- * account name. Two FNV-1a sums of 32 bits, the second turned at every step so that it is no copy of the first. The
- * path cannot be read back from it; someone who guesses a path can make its mark and compare. Not a secret.
- */
-export function folderKey(path: string): string {
-  let a = 0x811c9dc5
-  let b = 0xc9dc5118
-  for (let i = 0; i < path.length; i++) {
-    const unit = path.charCodeAt(i)
-    a = Math.imul(a ^ unit, 0x01000193)
-    b = Math.imul(b ^ unit, 0x01000193)
-    b = (b << 13) | (b >>> 19)
-  }
-  const hex = (n: number): string => (n >>> 0).toString(16).padStart(8, '0')
-  return hex(a) + hex(b)
-}
-
-/** The path in a key of the last model as versions up to 0.15.2 wrote it, `model:` and the folder's full path; none in a key of today. */
-export function pathInOldKey(key: string): string | undefined {
-  if (!key.startsWith('model:') || /^model:[0-9a-f]{16}$/.test(key)) return undefined
-  return key.slice('model:'.length)
-}
-
 /** Whatever goes wrong on the map must never reach the tool, the turn or the conversation. */
 export async function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
   try {
@@ -65,6 +41,40 @@ export async function quietly<T>(work: () => Promise<T>): Promise<T | undefined>
   }
 }
 
+/** How many pieces of the map's work wait behind one that has not ended before the next stop waiting for it. */
+export const BEHIND = 64
+
+/** Asks for a piece of the map's work. What comes back resolves with its answer, or with `undefined` where it failed; an event never waits for it. */
+export type Later = <T>(work: () => Promise<T>) => Promise<T | undefined>
+
+/**
+ * The map's own work, one piece after another in the order it was asked for, so that a row opens before it closes. The
+ * event that asked does not wait for it: a call, a step and a message go on at once, however long the engine takes to
+ * answer the map. A piece that never ends holds the ones behind it until BEHIND of them wait; then they go on without
+ * it, so one answer that is lost does not stop the map for good.
+ */
+export function inOrder(): Later {
+  const waiting: (() => Promise<void>)[] = []
+  // The run that takes the next piece. One held by a piece that hung finds another here when it comes back, and stops.
+  let current: object | undefined
+  const run = async (): Promise<void> => {
+    const me = {}
+    current = me
+    // Not in the caller's own step: the event goes on first, and then the work starts.
+    await Promise.resolve()
+    while (current === me) {
+      const next = waiting.shift()
+      if (next === undefined) current = undefined
+      else await next()
+    }
+  }
+  return work =>
+    new Promise(done => {
+      waiting.push(async () => done(await quietly(work)))
+      if (current === undefined || waiting.length > BEHIND) void run()
+    })
+}
+
 export type Start = {
   station: StationId
   label: string
@@ -72,6 +82,8 @@ export type Start = {
   status?: Status
   agentId?: string
   mark?: Entry['mark']
+  /** On the answer's row: how long its turn took. */
+  turnMs?: number
   /** Adds nothing to the station's count: a second view of something already counted. */
   uncounted?: boolean
   startedAt?: number
@@ -79,13 +91,14 @@ export type Start = {
   patch?: Partial<Pick<Board, 'model' | 'step' | 'switchedAt'>>
 }
 
-/** How many background tasks still going are kept beside the newest rows. */
+/** How many calls and background tasks still going are kept beside the newest rows. */
 const HELD = 40
 
 /**
- * The newest rows, and beside them the background tasks still going, however long ago they started: the newest
- * `HELD` of those. More than that the board does not hold, so that it has an end whatever a session starts and
- * never hears of again; an older task that ends later closes no row.
+ * The newest rows, and beside them what is still going, however long ago it started: a background task, and a call
+ * the main loop waits for, such as a subagent whose own work makes more rows than the board keeps. The newest `HELD`
+ * of those: more than that the board does not hold, so that it has an end whatever a session starts and never hears
+ * of again; an older one that ends later closes no row.
  */
 export const kept = (entries: Entry[]): Entry[] => {
   const from = entries.length - KEEP
@@ -94,7 +107,7 @@ export const kept = (entries: Entry[]): Entry[] => {
   const held = new Set<Entry>()
   for (let i = from - 1; i >= 0 && room > 0; i--) {
     const e = entries[i] as Entry
-    if (e.status === 'run' && e.task !== undefined) {
+    if (e.status === 'run') {
       held.add(e)
       room--
     }
@@ -119,6 +132,7 @@ export async function begin($: EngineInterface, start: Start): Promise<string | 
       ...(start.status !== undefined ? { endedAt: start.endedAt ?? now } : {}),
       ...(start.agentId !== undefined ? { agentId: start.agentId } : {}),
       ...(start.mark !== undefined ? { mark: start.mark } : {}),
+      ...(start.turnMs !== undefined ? { turnMs: start.turnMs } : {}),
     }
     await update($, board, b => ({
       ...b,

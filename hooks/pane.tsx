@@ -53,6 +53,16 @@ function isTall(bodyColumns: number, bodyRows: number): boolean {
   return bodyColumns > 0 && Number.isFinite(room) && room > LIST_ROWS
 }
 
+/**
+ * The rows left for the list in a terminal pane `bodyRows` tall, under a map `mapRows` tall, the line of now and the
+ * counts, which wrap in a narrow pane. Never less than one row, and never more than the list holds.
+ */
+export function listRoom(bodyRows: number, mapRows: number, bodyColumns: number, counts: string): number {
+  const countRows = Math.max(1, Math.ceil(counts.length / Math.max(1, Math.floor(bodyColumns))))
+  const room = Math.floor(bodyRows) - mapRows - 1 - countRows
+  return Number.isFinite(room) ? Math.max(1, Math.min(LIST_ROWS, room)) : LIST_ROWS
+}
+
 /** The pane as it stands now. `above` is the terminal's map, for a person who asked for one. */
 export async function drawPane($: EngineInterface, e: PaneInput, setup: Setup, above: TerminalMap): Promise<RenderElement> {
   const { t } = setup
@@ -63,17 +73,6 @@ export async function drawPane($: EngineInterface, e: PaneInput, setup: Setup, a
   const { Box, Text, Button } = $.ui.resolve(e)
   const size = setup.textSize
 
-  // How long each answer took, from the person's message to it: the one time a row of the moment has to show.
-  const turnMs = new Map<string, number>()
-  let askedAt: number | undefined
-  for (const x of state.entries) {
-    if (x.station === 'you' && x.from === 'inbound' && x.mark === undefined) askedAt = x.startedAt
-    if (x.mark === 'done' && askedAt !== undefined) {
-      turnMs.set(x.id, x.startedAt - askedAt)
-      askedAt = undefined
-    }
-  }
-
   // Fill only in the desktop's docked pane: a terminal's map takes its height from the same rows, and the other
   // surfaces and seats are untried.
   const isDocked = e.surface === 'desktop' && e.props.placement !== 'inline' && e.props.placement !== 'widget'
@@ -82,8 +81,9 @@ export async function drawPane($: EngineInterface, e: PaneInput, setup: Setup, a
   const drawRow = ({ entry, times, tookMs, tokens, isShared }: Row): RenderElement => {
     const isSwitch = entry.mark === 'switch'
     const mark = isSwitch ? '◆' : entry.status === 'run' ? '●' : entry.status === 'ok' ? '·' : '✕'
-    const whole = turnMs.get(entry.id)
-    // A row of one moment (a message, what a hook added) took no time: its place in the column holds a dash.
+    // A row of one moment (a message, what a hook added) took no time: its place in the column holds a dash. The
+    // answer's row is one too, and shows how long its turn took.
+    const whole = entry.turnMs
     const took = entry.endedAt === undefined ? t.running : whole !== undefined && whole > 0 ? formatMs(whole, t) : tookMs > 0 ? formatMs(tookMs, t) : '—'
     const isMoment = took === '—'
     // With `contextCost`, what the call added to the context stands after its time, in the time's own colour: whatever
@@ -164,13 +164,18 @@ export async function drawPane($: EngineInterface, e: PaneInput, setup: Setup, a
     // With `contextCost`, each station's sum after its count, as the braille map writes it: `Files 9 +180k`.
     const sum = (id: StationId): string => (setup.contextCost && (state.spent?.[id] ?? 0) > 0 ? ` +${formatTokens(state.spent?.[id] ?? 0)}` : '')
     const tally = STATIONS.filter(s => (state.counts[s.id] ?? 0) > 0).map(s => `${t.stations[s.id]} ${state.counts[s.id]}${sum(s.id)}`).join(' · ')
-    const map = await quietly(() => drawTerminalMap($, e, state, now, above))
+    const counts = tally === '' ? t.noCounts : tally
+    const drawn = await quietly(() => drawTerminalMap($, e, state, now, above))
+    // A map takes its height from the pane's, and leaves fewer rows under it than the list may hold. The list then
+    // folds to what is left, so the pane is never taller than its body and the map's top stays in sight (#184).
+    const room = drawn !== undefined && drawn.rows > 0 ? listRoom(e.props.scroll.bodyRows, drawn.rows, e.props.bodyColumns, counts) : LIST_ROWS
+    const list = room < LIST_ROWS && rows.length > 0 ? foldRows(state.entries, room, setup.subagentNames).map(drawRow) : feed
     return (
       <Box flexDirection="column">
-        {map !== undefined ? [map] : []}
+        {drawn !== undefined ? [drawn.map] : []}
         {current}
-        <Text dimColor>{tally === '' ? t.noCounts : tally}</Text>
-        {feed}
+        <Text dimColor>{counts}</Text>
+        {list}
       </Box>
     )
   }

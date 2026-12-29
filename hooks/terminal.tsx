@@ -31,8 +31,11 @@ export const SENT_A_SECOND = 450 * 1024
 /** How long a frame of this many characters must be left on show before the next, in ms, to keep under `SENT_A_SECOND`. */
 export const paceFor = (characters: number): number => Math.ceil((characters * 1000) / SENT_A_SECOND)
 
+/** A frame as an Image takes it. */
+type Source = ReturnType<typeof imageSource>
+
 /** How many characters a frame is as it is sent. */
-const sizeOf = (source: ReturnType<typeof imageSource>): number => ('png' in source ? source.png : source.rgba).length
+const sizeOf = (source: Source): number => ('png' in source ? source.png : source.rgba).length
 
 /** The shortest wait between two frames at the person's `frameRate`, in ms: 200 at the mod's own five. */
 export const fastestFor = (setup: Setup): number => Math.round(1000 / setup.frameRate)
@@ -57,6 +60,13 @@ const MAP_MAX_COLUMNS = 72
 const FEED_ROWS = 6
 /** How soon after the first picture the loop tries a frame, to learn whether this terminal shows pictures. */
 const PROBE_MS = 100
+/**
+ * How long a frame loads out of sight in iTerm2 before it comes on show, in ms. Nothing says when it has loaded: in
+ * iTerm2 3.7.10 a frame of this size loaded in sight left the map blank for 6 to 32 ms, as a rule (2026-12-23).
+ */
+const LOAD_MS = 60
+/** How long after two frames changed places the next may load where the old one was: by then the change is on the screen. */
+const TURN_MS = 20
 
 /** The ANSI background indexes that are light: white (7) and the bright colours but bright black (9–15). */
 const LIGHT_BACKGROUNDS = new Set([7, 9, 10, 11, 12, 13, 14, 15])
@@ -84,12 +94,43 @@ export type Picture = {
   showsPictures: boolean | undefined
   /** Under `auto`, until the first drawing has asked the terminal whether it is light or dark. */
   isSchemeUnknown: boolean
-  /** Whether this terminal keeps every picture it is sent (iTerm2 before 3.7.8): unknown until the first drawing has asked. No picture there. */
-  keepsFrames: boolean | undefined
+  /** Whether this terminal is iTerm2, and which: unknown until the first drawing has asked. */
+  iTerm2: ITerm2 | undefined
+  /** In an iTerm2 that shows the picture, the two frames that take turns; none elsewhere, nor before the first drawing. */
+  turns: Turns | undefined
   /** The last frame sent, with a drawing or by the loop: when, and how large. The next one waits for it, whoever sends it. */
   sent: { at: number; size: number } | undefined
   /** The frame the last drawing gave its Image. A drawing that may send none gives the same one again, so the Image does not change. */
-  given: ReturnType<typeof imageSource> | undefined
+  given: Source | undefined
+}
+
+/** What the picture has to know of iTerm2: it is another terminal, or one that `keeps` every picture it is sent (before 3.7.8, no picture there), or one that `frees` them. */
+export type ITerm2 = 'no' | 'keeps' | 'frees'
+
+/**
+ * Two Images at one place that take turns, for iTerm2. From Claude Code 2.1.352 on it may draw there by the kitty
+ * graphics protocol, and iTerm2 3.7.10 shows nothing in a picture's place while its next frame loads: the map went
+ * blank at nearly every frame (issue #189). So the next frame loads in the Image that is out of sight, cut off below
+ * the one on show, and then the two change places, which sends cells and no picture.
+ *
+ * Every step but the first is taken by a drawing of the pane, since only a drawing changes places: `still`, nothing on
+ * the way; `covered`, a frame is ready for the Image out of sight; `loading`, a drawing has given it; `turned`, the two
+ * have changed places and a drawing has to show it. `$.ui.blit` is not used for frames: an Image drawn again after the
+ * pane was closed shows what the last drawing gave it, which would then be an old frame.
+ *
+ * So a frame takes two drawings of the pane, and Claude Code makes no more than ten a second: a `frameRate` above five
+ * gets five here (seen on 2.1.352 on 2026-12-23).
+ */
+export type Turns = {
+  front: 0 | 1
+  frames: [Source, Source]
+  step: 'still' | 'covered' | 'loading' | 'turned'
+  /** The board on show, as text: a drawing of the same board, as every step causes, starts no frame of its own. */
+  board: string
+  columns: number
+  rows: number
+  /** When the loop's next frame is due, or none while nothing will look different. */
+  nextAt: number | undefined
 }
 
 /** A map's next frame in `delay` ms, in place of the one it was waiting for; none with no delay. */
@@ -135,19 +176,20 @@ export function freesFrames(version: string | undefined): boolean {
 }
 
 /**
- * Whether the terminal keeps every picture it is sent. iTerm2 before 3.7.8 does, until the tab is closed: in 3.7.7
- * about 2 MB a frame, 17 GB in five minutes of a moving map (issue #81). 3.7.8 holds level: 1466 frames in four and a
- * half minutes, 327 to 351 MB (measured on 2026-11-19). The version stands beside the name that told of iTerm2:
- * `TERM_PROGRAM_VERSION` in its own window, `LC_TERMINAL_VERSION` over ssh and inside tmux. Where nothing can be read, no.
+ * Whether the terminal is iTerm2, and whether that one keeps every picture it is sent. Before 3.7.8 it does, until the
+ * tab is closed: in 3.7.7 about 2 MB a frame, 17 GB in five minutes of a moving map (issue #81). 3.7.8 holds level: 1466
+ * frames in four and a half minutes, 327 to 351 MB (measured on 2026-11-19). The version stands beside the name that
+ * told of iTerm2: `TERM_PROGRAM_VERSION` in its own window, `LC_TERMINAL_VERSION` over ssh and inside tmux. Where
+ * nothing can be read, no.
  */
-async function keepsFrames($: EngineInterface): Promise<boolean> {
+async function whichITerm2($: EngineInterface): Promise<ITerm2> {
   try {
     const termProgram = await $.env.get('TERM_PROGRAM')
     const lcTerminal = await $.env.get('LC_TERMINAL')
-    if (!isITerm2(termProgram, lcTerminal)) return false
-    return !freesFrames(termProgram === 'iTerm.app' ? await $.env.get('TERM_PROGRAM_VERSION') : await $.env.get('LC_TERMINAL_VERSION'))
+    if (!isITerm2(termProgram, lcTerminal)) return 'no'
+    return freesFrames(termProgram === 'iTerm.app' ? await $.env.get('TERM_PROGRAM_VERSION') : await $.env.get('LC_TERMINAL_VERSION')) ? 'frees' : 'keeps'
   } catch {
-    return false
+    return 'no'
   }
 }
 
@@ -161,27 +203,37 @@ export function terminalPicture(setup: Setup): Picture | undefined {
     theme: setup.theme === 'auto' ? 'dark' : setup.theme,
     background: setup.colors.ground === undefined ? 'transparent' : setup.background,
   }
-  return { setup: pictureSetup, shown: undefined, timer: undefined, showsPictures: undefined, isSchemeUnknown: setup.theme === 'auto', keepsFrames: undefined, sent: undefined, given: undefined }
+  return { setup: pictureSetup, shown: undefined, timer: undefined, showsPictures: undefined, isSchemeUnknown: setup.theme === 'auto', iTerm2: undefined, turns: undefined, sent: undefined, given: undefined }
 }
 
-/** The picture above the rows for this board; its loop then keeps it moving. None in a pane too narrow, or a terminal that shows no pictures; in iTerm2 before 3.7.8, a line saying why there is none. */
-export async function drawPicture($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, picture: Picture): Promise<RenderElement | undefined> {
-  if (picture.keepsFrames === undefined) picture.keepsFrames = await keepsFrames($)
-  if (picture.keepsFrames) {
-    // No picture and no loop: one line in its place says why the rows stand alone.
-    const { Text } = $.ui.resolve(e)
-    return <Text dimColor>{picture.setup.t.noPictureHere}</Text>
-  }
-  if (picture.showsPictures === false) return undefined
-  await settleScheme($, picture)
-  const { setup } = picture
-  const { Image } = $.ui.resolve(e)
-  const scene = parseMap(drawMap(board, now, setup))
+/** A map as the pane draws it, and the rows of the pane it takes: the list under it gets what is left. No rows for a line that stands in a map's place. */
+export type Drawn = { map: RenderElement; rows: number }
+
+/** The cells the picture takes in this pane, or none where it is too narrow to read the map in. */
+function pictureSize(e: RenderInputOf<'Pane', 'terminal'>, scene: Scene, setup: Setup): { columns: number; rows: number } | undefined {
   // Rows per column that keep the map round on cells `cellShape` times taller than wide.
   const perColumn = scene.height / scene.width / setup.cellShape
   const room = e.props.scroll.bodyRows - FEED_ROWS
   const columns = Math.min(e.props.bodyColumns, MAP_MAX_COLUMNS, room > 0 ? Math.floor(room / perColumn) : MAP_MAX_COLUMNS)
-  if (columns < MAP_MIN_COLUMNS) {
+  return columns < MAP_MIN_COLUMNS ? undefined : { columns, rows: Math.max(1, Math.round(columns * perColumn)) }
+}
+
+/** The picture above the rows for this board; its loop then keeps it moving. None in a pane too narrow, or a terminal that shows no pictures; in iTerm2 before 3.7.8, a line saying why there is none. */
+export async function drawPicture($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, picture: Picture): Promise<Drawn | undefined> {
+  if (picture.iTerm2 === undefined) picture.iTerm2 = await whichITerm2($)
+  if (picture.iTerm2 === 'keeps') {
+    // No picture and no loop: one line in its place says why the rows stand alone.
+    const { Text } = $.ui.resolve(e)
+    return { map: <Text dimColor>{picture.setup.t.noPictureHere}</Text>, rows: 0 }
+  }
+  if (picture.showsPictures === false) return undefined
+  await settleScheme($, picture)
+  if (picture.iTerm2 === 'frees') return drawInTurns($, e, board, now, picture)
+  const { setup } = picture
+  const { Image } = $.ui.resolve(e)
+  const scene = parseMap(drawMap(board, now, setup))
+  const size = pictureSize(e, scene, setup)
+  if (size === undefined) {
     picture.shown = undefined
     return undefined
   }
@@ -207,15 +259,15 @@ export async function drawPicture($: EngineInterface, e: RenderInputOf<'Pane', '
   const fastest = fastestFor(setup)
   const next = held === undefined ? paced(setup, nextChangeIn(scene, 0, endlessEvery(0, busy, fastest), fastest), sizeOf(source)) : wait
   schedule($, picture, picture.showsPictures || held !== undefined ? next : Math.min(PROBE_MS, next ?? PROBE_MS), () => tick($, picture))
-  return (
-    <Image
-      key={MAP_KEY}
-      source={source}
-      columns={columns}
-      rows={Math.max(1, Math.round(columns * perColumn))}
-      alt={`${setup.t.title}. ${describeNow(board, setup.t)}`}
-    />
-  )
+  return { map: <Image key={MAP_KEY} source={source} {...size} alt={`${setup.t.title}. ${describeNow(board, setup.t)}`} />, rows: size.rows }
+}
+
+/** The engine did not take a frame: the drawing is not on show any more, or the terminal draws the words instead. It says which only in words. */
+function refused($: EngineInterface, picture: Picture, drawing: Picture['shown'], deny: string): void {
+  if (picture.shown === drawing) picture.shown = undefined
+  if (picture.showsPictures !== undefined || !/\balt\b/.test(deny)) return
+  picture.showsPictures = false
+  $.ui.invalidate('ui.render')
 }
 
 /** The next frame of the drawing on show, in place of the last; then the one after, when it will look different. */
@@ -226,15 +278,7 @@ async function tick($: EngineInterface, picture: Picture): Promise<void> {
   const t = (await $.clock.now()) - drawing.drawnAt
   const source = imageSource(paint(drawing.scene, t, scaleFor(drawing.scene, SCALE)))
   const sent = await $.ui.blit({ requestId: drawing.pane, key: MAP_KEY, source })
-  if (sent.deny !== undefined) {
-    // Not on show any more, or the terminal draws the words instead; the engine says which only in words.
-    if (picture.shown === drawing) picture.shown = undefined
-    if (picture.showsPictures === undefined && /\balt\b/.test(sent.deny)) {
-      picture.showsPictures = false
-      $.ui.invalidate('ui.render')
-    }
-    return
-  }
+  if (sent.deny !== undefined) return refused($, picture, drawing, sent.deny)
   picture.showsPictures = true
   picture.sent = { at: drawing.drawnAt + t, size: sizeOf(source) }
   if (picture.shown !== drawing) return
@@ -243,6 +287,114 @@ async function tick($: EngineInterface, picture: Picture): Promise<void> {
   // Less the time this frame took, but at least a third of the wait, to leave the mod's other hooks their turn.
   const spent = (await $.clock.now()) - drawing.drawnAt - t
   schedule($, picture, next === undefined ? undefined : Math.round(Math.max(next - spent, next / 3)), () => tick($, picture))
+}
+
+// ---- the picture in iTerm2, by turns ---------------------------------------------------------------
+
+/** The Image out of sight. */
+const back = (turns: Turns): 0 | 1 => (turns.front === 0 ? 1 : 0)
+
+/** The key of one of the two Images: it stays with its frame when they change places, so the change sends no picture. */
+const turnKey = (which: 0 | 1): string => `${MAP_KEY}-${which}`
+
+/** The picture for this board in iTerm2: the frame on show, and under it, cut off, the one that loads. Takes the step that was waiting for a drawing. */
+function drawInTurns($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, picture: Picture): Drawn | undefined {
+  const { setup } = picture
+  const before = picture.shown?.pane === e.requestId ? picture.shown : undefined
+  const text = JSON.stringify(board)
+  const isSameBoard = before !== undefined && picture.turns?.board === text
+  const scene = isSameBoard ? before.scene : parseMap(drawMap(board, now, setup))
+  const size = pictureSize(e, scene, setup)
+  if (size === undefined) {
+    picture.shown = undefined
+    return undefined
+  }
+  if (!isSameBoard) picture.shown = { scene, pane: e.requestId, drawnAt: now, isBusy: isBusy(board) }
+  const last = picture.turns
+  let turns: Turns
+  if (before === undefined || last === undefined || last.columns !== size.columns || last.rows !== size.rows) {
+    // The first drawing here, or one of another size: there is no frame on show to keep, so both hold this one.
+    const t = now - (picture.shown?.drawnAt ?? now)
+    const source = imageSource(paint(scene, t, scaleFor(scene, SCALE)))
+    picture.sent = { at: now, size: sizeOf(source) }
+    turns = picture.turns = { front: 0, frames: [source, source], step: 'still', board: text, ...size, nextAt: nextFrameAt(picture, t) }
+    if (picture.showsPictures === undefined) schedule($, picture, PROBE_MS, () => probe($, picture))
+    else schedule($, picture, waitUntil(turns.nextAt, now), () => load($, picture))
+  } else {
+    turns = last
+    if (!isSameBoard) {
+      turns.board = text
+      turns.nextAt = picture.sent === undefined ? now : picture.sent.at + paceOf(setup, picture.sent.size)
+    }
+    if (turns.step === 'covered') {
+      turns.step = 'loading'
+      schedule($, picture, LOAD_MS, () => turn($, picture))
+    } else if (turns.step === 'turned' || (turns.step === 'still' && !isSameBoard && picture.showsPictures !== undefined)) {
+      turns.step = 'still'
+      schedule($, picture, waitUntil(turns.nextAt, now), () => load($, picture))
+    }
+  }
+  const { Box, Image } = $.ui.resolve(e)
+  const alt = `${setup.t.title}. ${describeNow(board, setup.t)}`
+  const image = (which: 0 | 1): RenderElement => <Image key={turnKey(which)} source={turns.frames[which]} {...size} alt={alt} />
+  return {
+    map: (
+      <Box flexDirection="column" flexShrink={0} width={size.columns} height={size.rows} overflow="hidden">
+        {image(turns.front)}
+        {image(back(turns))}
+      </Box>
+    ),
+    rows: size.rows,
+  }
+}
+
+/** When the frame after the one painted at `t` of the drawing on show is due: when it will look different, and no sooner than that one's size allows. */
+function nextFrameAt(picture: Picture, t: number): number | undefined {
+  const { setup, shown, sent } = picture
+  if (shown === undefined || sent === undefined) return undefined
+  const fastest = fastestFor(setup)
+  const next = paced(setup, nextChangeIn(shown.scene, t, endlessEvery(t, shown.isBusy, fastest), fastest), sent.size)
+  return next === undefined ? undefined : sent.at + next
+}
+
+/** The wait from `now` until a frame is due, long enough for the last change of places to be on the screen. */
+const waitUntil = (at: number | undefined, now: number): number | undefined => (at === undefined ? undefined : Math.max(at - now, TURN_MS))
+
+/** Whether this terminal shows pictures, asked once by sending the Image out of sight the frame it has; then the loop. */
+async function probe($: EngineInterface, picture: Picture): Promise<void> {
+  picture.timer = undefined
+  const { shown: drawing, turns } = picture
+  if (drawing === undefined || turns === undefined) return
+  const which = back(turns)
+  const sent = await $.ui.blit({ requestId: drawing.pane, key: turnKey(which), source: turns.frames[which] })
+  if (sent.deny !== undefined) return refused($, picture, drawing, sent.deny)
+  picture.showsPictures = true
+  schedule($, picture, waitUntil(turns.nextAt, await $.clock.now()), () => load($, picture))
+}
+
+/** Gives the Image out of sight the drawing on show as it looks now, for the next drawing of the pane to send. */
+async function load($: EngineInterface, picture: Picture): Promise<void> {
+  picture.timer = undefined
+  const now = await $.clock.now()
+  const { shown: drawing, turns } = picture
+  if (drawing === undefined || turns === undefined || turns.step !== 'still') return
+  const t = now - drawing.drawnAt
+  const source = imageSource(paint(drawing.scene, t, scaleFor(drawing.scene, SCALE)))
+  turns.frames[back(turns)] = source
+  turns.step = 'covered'
+  picture.sent = { at: now, size: sizeOf(source) }
+  turns.nextAt = nextFrameAt(picture, t)
+  $.ui.invalidate('ui.render')
+}
+
+/** The frame out of sight has loaded: the two change places at the next drawing. */
+async function turn($: EngineInterface, picture: Picture): Promise<void> {
+  picture.timer = undefined
+  const { turns } = picture
+  if (turns === undefined || turns.step !== 'loading') return
+  turns.front = back(turns)
+  turns.step = 'turned'
+  $.ui.invalidate('ui.render')
 }
 
 // ---- the braille map -----------------------------------------------------------------------------
@@ -265,7 +417,7 @@ export function terminalBraille(setup: Setup): Braille | undefined {
 }
 
 /** The braille map above the rows for this board; its loop then keeps it moving. None in a pane too small to read it in. */
-export async function drawBraille($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, braille: Braille): Promise<RenderElement | undefined> {
+export async function drawBraille($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, braille: Braille): Promise<Drawn | undefined> {
   await settleScheme($, braille)
   const { setup } = braille
   const size = brailleSize(e.props.bodyColumns, e.props.scroll.bodyRows)
@@ -277,7 +429,7 @@ export async function drawBraille($: EngineInterface, e: RenderInputOf<'Pane', '
   braille.shown = { board, pane: e.requestId, ...size, drawnAt: now }
   // This frame goes with the drawing; the loop sends the rest, and none while nothing on the map moves.
   schedule($, braille, nextFrameIn(board, now, setup), () => frame($, braille))
-  return <Raster key={MAP_KEY} columns={size.columns} rows={size.rows} cells={packCells(paintBraille(board, now, setup, size.columns, size.rows))} />
+  return { map: <Raster key={MAP_KEY} columns={size.columns} rows={size.rows} cells={packCells(paintBraille(board, now, setup, size.columns, size.rows))} />, rows: size.rows }
 }
 
 /** The board on show as it looks now, in place of the last frame; then the one after, when it will look different. */
@@ -310,7 +462,7 @@ export function terminalMap(setup: Setup): TerminalMap {
 }
 
 /** The map above the rows for this board, or none: with `terminalView` on `text`, in a pane too small, or where the picture cannot show. */
-export async function drawTerminalMap($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, map: TerminalMap): Promise<RenderElement | undefined> {
+export async function drawTerminalMap($: EngineInterface, e: RenderInputOf<'Pane', 'terminal'>, board: Board, now: number, map: TerminalMap): Promise<Drawn | undefined> {
   if (map.picture !== undefined) return drawPicture($, e, board, now, map.picture)
   if (map.braille !== undefined) return drawBraille($, e, board, now, map.braille)
   return undefined

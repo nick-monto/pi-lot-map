@@ -9,15 +9,19 @@ export const slashes = (path: string): string => path.replace(/\\/g, '/')
 export const lastTwo = (path: string): string => slashes(path).split('/').filter(Boolean).slice(-2).join('/')
 
 const HOST = /^(?:[\p{L}\p{N}.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/iu
+/** An IPv6 address in its brackets, with a port or without: no login looks like one. */
+const BRACKETED = /^\[[0-9a-f:.]+\](?::\d+)?$/i
 
 /** Schemes whose address names no host at all: the scheme is all there is to show. */
 const HOSTLESS = new Set(['mailto', 'data', 'javascript', 'tel', 'sms', 'blob', 'about', 'urn', 'magnet', 'view-source'])
 
 /**
  * Only the host: a login, a password, a path or a query never reach a label.
- * A password may hold `/`, `?` or `#` unencoded, so the first of them is not always where the host ends. An address
- * that can be read both ways, `name:word/…@…`, gives its scheme alone: the `@` may close a password or stand in a path
- * or a query, and what follows it may be anything.
+ * A login or a password may hold `/`, `?`, `#` or `@` unencoded, so the first `/` is not always where the host ends.
+ * With an `@` past it the address can be read two ways: the `@` closes a login, or it stands in a path or a query.
+ * Such an address gives its scheme alone, unless what stands before the first `/` looks like a host and like nothing
+ * else: a name with a dot and with no `:` and no `@`, as in `https://example.com/users/@name`, or an IPv6 address.
+ * One login still reads as a host, since nothing tells the two apart: one with a dot in it and a `/` after the dot.
  */
 export function hostOf(url: string): string {
   // `word:` with no `//` after it and no port: an address with no host (`mailto:`, `data:`), or a login and a password
@@ -32,12 +36,10 @@ export function hostOf(url: string): string {
   const end = rest.search(/[/?#\\]/)
   const first = end < 0 ? rest : rest.slice(0, end)
   const beyond = end < 0 ? '' : rest.slice(end)
-  let host = first.split('@').pop() ?? ''
-  if (!first.startsWith('[') && !first.includes('@') && first.includes(':') && beyond.includes('@')) {
-    // `name:word` before an `@` further on: a host and its port with an `@` in the path, or a login and a password
-    // with a `/` in it. Neither reading is shown.
-    host = ''
-  }
+  const isHostAlone = BRACKETED.test(first) || (first.includes('.') && !/[:@]/.test(first))
+  // Two readings, and neither is shown.
+  if (beyond.includes('@') && !isHostAlone) return scheme
+  const host = first.split('@').pop() ?? ''
   return HOST.test(host) ? host.slice(0, 40) : scheme
 }
 
